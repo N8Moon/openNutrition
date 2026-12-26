@@ -20,8 +20,8 @@ jobs:
       - run: npm ci
       - run: npm ci
         working-directory: mobile
-      # "Use on this phone only", as in the released app
-      - run: node scripts/local/build.mjs
+      # "Use on this phone only", with the small food list from the repository (the released app has more)
+      - run: npx next typegen && node scripts/local/build.mjs
       - run: npm run build:android
         working-directory: mobile
       - name: Gradle
