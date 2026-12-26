@@ -1,34 +1,59 @@
-# Only on this fork's test-apk branch: a test build of the Android app, to try on a phone. It installs
-# beside the released app (package name ends in .debug) and is signed with a throwaway key.
-name: Test APK
+# Only on this fork's test-apk branch: the Android app with this fork's changes, in place of the
+# released one (same package name). The released app is signed with its developer's key, so that one
+# has to be uninstalled first; later builds from here install as updates while the key stays in the cache.
+name: Android APK
 on:
   push: { branches: [test-apk] }
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: apk
 jobs:
   apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 22 }
       - run: npm ci
+      - run: npm ci
         working-directory: mobile
-      - run: node scripts/build-shell.mjs && npx cap sync android
+      # "Use on this phone only", as in the released app
+      - run: node scripts/local/build.mjs
+      - run: npm run build:android
         working-directory: mobile
-      - run: |
+      - name: Gradle
+        run: |
           export JAVA_HOME=$JAVA_HOME_21_X64
+          # the released app's updates are signed with another key and could not be installed over this one
+          sed -i 's#https://opennutrition.ch/app/#https://raw.githubusercontent.com/N8Moon/openNutrition/test-apk/app/#' app/build.gradle
+          grep -c N8Moon app/build.gradle
+          test -f app/src/main/assets/public/app-index.html
           chmod +x gradlew
-          ./gradlew --no-daemon assembleSideloadDebug
-          cp app/build/outputs/apk/sideload/debug/*.apk "$RUNNER_TEMP/openNutrition-test.apk"
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/aapt2" dump badging "$RUNNER_TEMP/openNutrition-test.apk" | grep -E "^(package|application-label:|sdkVersion)"
-          "$BT/apksigner" verify "$RUNNER_TEMP/openNutrition-test.apk"
+          ./gradlew --no-daemon assembleSideloadRelease -PversionCodeOverride=$((1000 + GITHUB_RUN_NUMBER))
         working-directory: mobile/android
+      - uses: actions/cache@v4
+        with:
+          path: ~/fork-key
+          key: fork-signing-key
+      - name: Sign
+        run: |
+          KS=~/fork-key/fork.keystore
+          if [ ! -f "$KS" ]; then
+            mkdir -p ~/fork-key
+            keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias fork -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=openNutrition fork build"
+          fi
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          OUT="$RUNNER_TEMP/openNutrition.apk"
+          "$BT/zipalign" -f -p 4 mobile/android/app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk "$RUNNER_TEMP/a.apk"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --ks-key-alias fork --out "$OUT" "$RUNNER_TEMP/a.apk"
+          "$BT/apksigner" verify --print-certs "$OUT" | grep -i "SHA-256"
+          "$BT/aapt2" dump badging "$OUT" | grep -E "^(package|application-label:|application-debuggable)"
+          unzip -l "$OUT" | grep -E "app-index.html|seed.bundle|worker.js"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: openNutrition-test-apk
-          path: ${{ runner.temp }}/openNutrition-test.apk
+          name: openNutrition-apk
+          path: ${{ runner.temp }}/openNutrition.apk
           if-no-files-found: error
