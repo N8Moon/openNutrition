@@ -1,0 +1,34 @@
+# Only on this fork's test-apk branch: a test build of the Android app, to try on a phone. It installs
+# beside the released app (package name ends in .debug) and is signed with a throwaway key.
+name: Test APK
+on:
+  push: { branches: [test-apk] }
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22 }
+      - run: npm ci
+        working-directory: mobile
+      - run: node scripts/build-shell.mjs && npx cap sync android
+        working-directory: mobile
+      - run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleSideloadDebug
+          cp app/build/outputs/apk/sideload/debug/*.apk "$RUNNER_TEMP/openNutrition-test.apk"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump badging "$RUNNER_TEMP/openNutrition-test.apk" | grep -E "^(package|application-label:|sdkVersion)"
+          "$BT/apksigner" verify "$RUNNER_TEMP/openNutrition-test.apk"
+        working-directory: mobile/android
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: openNutrition-test-apk
+          path: ${{ runner.temp }}/openNutrition-test.apk
+          if-no-files-found: error
